@@ -24,7 +24,9 @@ class Sound {
     const link = this.link;
     link.on('welcome', () => { this.macAccepts = false; this.apply(); });
     link.on('closed', () => { this.macAccepts = false; this._stopSend(false); this._toWin({ t: 'stop-all' }); });
-    link.on(T.AUDIO_POLICY, (m) => { this.macAccepts = m.accept === true; this.apply(); });
+    // No echo of our own policy: with a PC on the other side (which answers a policy the same way)
+    // the two would bounce audio.policy back and forth as fast as the link goes, forever.
+    link.on(T.AUDIO_POLICY, (m) => { this.macAccepts = m.accept === true; this.apply(false); });
     link.on(T.AUDIO_OFFER, (m) => {
       if (m.dir === 'm2w' && this.cfg.receive && typeof m.sdp === 'string') this._toWin({ ...m, ice: this._ice() });
     });
@@ -61,10 +63,11 @@ class Sound {
     return this.settings.audio;
   }
 
-  // After welcome, a policy from the Mac, or a settings change.
-  apply() {
+  // After welcome, a policy from the Mac, or a settings change. announce: send our policy (not in
+  // answer to theirs).
+  apply(announce = true) {
     const connected = this.link.status.state === 'connected';
-    if (connected) this.link.send({ t: T.AUDIO_POLICY, accept: !!this.cfg.receive });
+    if (connected && announce) this.link.send({ t: T.AUDIO_POLICY, accept: !!this.cfg.receive });
     if (!this.cfg.receive) this._toWin({ t: T.AUDIO_STOP, dir: 'm2w' });
     this._toWin({ t: 'volume', volume: this.cfg.volume });
     const want = connected && this.cfg.send && this.macAccepts;
