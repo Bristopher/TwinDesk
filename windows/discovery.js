@@ -38,6 +38,19 @@ function interfaces() {
 
 const isIPv4 = (s) => /^(\d{1,3})(\.\d{1,3}){3}$/.test(s) && s.split('.').every((o) => Number(o) < 256);
 
+// How good a path a peer address is: 0 on the subnet of one of our physical adapters, 1 anything
+// else, 2 a VPN / overlay (Tailscale's 100.64.0.0/10, or the subnet of a virtual adapter).
+const VIRTUAL_ADAPTER = /vEthernet|Hyper-V|WSL|VirtualBox|VMware|Loopback|tun|tap|TAP|VPN|WireGuard|Tailscale|ZeroTier|OpenVPN|Npcap|Bluetooth/i;
+function addressRank(address) {
+  if (!isIPv4(address)) return 1;
+  const a = ipToInt(address);
+  if (((a & 0xffc00000) >>> 0) === ipToInt('100.64.0.0')) return 2;
+  for (const i of interfaces()) {
+    if (((ipToInt(i.address) ^ a) & ipToInt(i.netmask)) === 0) return VIRTUAL_ADAPTER.test(i.name) ? 2 : 0;
+  }
+  return 1;
+}
+
 const DEFAULT_NAME = { mac: 'Mac', win: 'PC', linux: 'Linux' };
 
 // The default gateways (route print), looked up in the background every 30 s: on a phone's
@@ -236,11 +249,17 @@ class Discovery extends EventEmitter {
     // Older beacons came only from Macs.
     const o = Object.values(P.OS).includes(m.os) ? m.os : P.OS.MAC;
     const old = this.found.get(m.id);
+    // Heard on two paths (the LAN and a VPN such as Tailscale): keep the better one while it is
+    // still heard, so the session doesn't move onto the slower, jitterier overlay.
+    const now = Date.now();
+    const keepOld = !!old && old.address !== rinfo.address && now - (old.addrSeen || 0) < P.DEVICE_STALE_MS
+      && addressRank(old.address) < addressRank(rinfo.address);
     const d = {
       id: m.id,
       name: typeof m.name === 'string' && m.name ? m.name.slice(0, 100) : DEFAULT_NAME[o],
       os: o,
-      address: rinfo.address,
+      address: keepOld ? old.address : rinfo.address,
+      addrSeen: keepOld ? old.addrSeen : now,
       port,
       fp: P.normFingerprint(m.fp),
       lastSeen: Date.now(),
@@ -266,4 +285,4 @@ class Discovery extends EventEmitter {
   }
 }
 
-module.exports = { Discovery, interfaces, isIPv4, ipToInt };
+module.exports = { Discovery, interfaces, isIPv4, ipToInt, addressRank };

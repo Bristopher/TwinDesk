@@ -38,6 +38,11 @@ namespace MacShare
         // screen at once, which put the drag past the middle of the other screen. Dropped.
         DateTime parkedAt;
         const int StaleMs = 200, StalePx = 150;
+        // Where Stop put the pointer coming home, and when. Moves Windows measured against the parked
+        // pointer can still reach the hook after that; let through, they pull the pointer back to the
+        // park spot (the middle of the primary monitor). They are applied from here instead.
+        Point homed;
+        DateTime homedAt = DateTime.MinValue;
         public bool HoldReturn; // DropEdge.cs is catching a file drag on the way back: it goes home with it
         readonly HashSet<uint> heldVks = new HashSet<uint>(), swallowVks = new HashSet<uint>();
         readonly HashSet<int> heldButtons = new HashSet<int>(), swallowButtons = new HashSet<int>();
@@ -240,6 +245,8 @@ namespace MacShare
                 Point p = side != null ? Screens.EdgePoint(side, offset) : saved;
                 parkPad.Uncover();
                 Native.SetCursorPos(p.X, p.Y);
+                homed = p;
+                homedAt = DateTime.UtcNow;
                 HideCursor.Show();
                 if (Flash != null) Flash.Play(p, side ?? (Side != null && Screens.OnOuterEdge(p.X, p.Y, Side) ? Side : null), false); // arriving
             }
@@ -368,6 +375,20 @@ namespace MacShare
             bool up = msg == Native.WM_LBUTTONUP || msg == Native.WM_RBUTTONUP || msg == Native.WM_MBUTTONUP || msg == Native.WM_XBUTTONUP;
 
             if (up && button >= 0 && swallowButtons.Remove(button)) return (IntPtr)1;
+            // Just home (Stop): a move measured from the park spot rather than from where the pointer
+            // came home is from before Stop. Apply its motion from the home point; passed on as is, it
+            // would jump the pointer back to the park spot on the primary monitor.
+            if (!capturing && msg == Native.WM_MOUSEMOVE && (DateTime.UtcNow - homedAt).TotalMilliseconds < StaleMs)
+            {
+                long px = m.pt.x - parked.X, py = m.pt.y - parked.Y;
+                long hx = m.pt.x - homed.X, hy = m.pt.y - homed.Y;
+                if (px * px + py * py < hx * hx + hy * hy)
+                {
+                    homed = new Point(homed.X + (int)px, homed.Y + (int)py);
+                    Native.SetCursorPos(homed.X, homed.Y);
+                    return (IntPtr)1;
+                }
+            }
             if (!capturing || !capMouse) return Native.CallNextHookEx(mouseHook, nCode, wParam, lParam);
 
             if (msg == Native.WM_MOUSEMOVE)

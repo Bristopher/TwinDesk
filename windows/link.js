@@ -14,6 +14,8 @@ const osOf = (o) => (Object.values(P.OS).includes(o) ? o : P.OS.MAC);
 const HELLO_TIMEOUT_MS = P.TIMEOUT_MS; // no `welcome` this long after hello = retry
 const RESUME_RETRY_MS = 5000; // a failed move to the network: try again after this
 const isBle = (a) => String(a || '').startsWith('ble:');
+const { addressRank } = require('./discovery');
+const START_LAN_WAIT_MS = 2500; // a little over one beacon (P.BEACON_MS)
 
 const PAIR_ERRORS = {
   [P.E.PAIR_REFUSED]: '{Name} refused pairing.',
@@ -60,7 +62,14 @@ class Link {
   // ---- public API ----
 
   start() {
-    if (this.pairing) this._connect('session');
+    if (!this.pairing) return;
+    // Saved on a VPN / overlay path (Tailscale): give discovery a couple of beacons to find the host
+    // on the LAN first (_connect takes what it hears), or the session would start, and stay, there.
+    if (!isBle(this.pairing.address) && addressRank(this.pairing.address) >= 2) {
+      this.timers.reconnect = setTimeout(() => !this.ws && !this.pairState && this._connect('session'), START_LAN_WAIT_MS);
+      return;
+    }
+    this._connect('session');
   }
 
   on(type, fn) {
@@ -169,6 +178,16 @@ class Link {
     this.mode = mode;
     this.nw = this.nm = null;
     const target = mode === 'pair' ? this.pairState : this.pairing;
+    // A session goes to where discovery hears the host now (it keeps the LAN over a VPN path),
+    // not only on a reconnect: a saved Tailscale address would otherwise stick for good.
+    if (mode === 'session' && target && target.macId && !isBle(target.address)) {
+      const seen = this.resolveAddress(target.macId);
+      if (seen && seen.address && (seen.address !== target.address || seen.port !== target.port)) {
+        target.address = seen.address;
+        target.port = seen.port;
+        this.store.save(target);
+      }
+    }
     const seq = ++this.seq;
     // Bluetooth: a host met there (pairing), or a paired one that isn't on the network but is near.
     const hostId = mode === 'pair' ? target.id : target.macId;
