@@ -979,11 +979,18 @@ async function fixFirewall() {
 
 // In development the login item starts electron.exe with this app's folder.
 const loginItem = () => ({ path: process.execPath, args: app.isPackaged ? ['--hidden'] : [app.getAppPath(), '--hidden'] });
+// app.getLoginItemSettings() opens HKCU/HKLM ...\Explorer\StartupApproved\Run with RegOpenKeyEx and never closes it
+// (Electron shell/browser/browser_win.cc, GetLoginItemSettingsHelper), so every call leaks a registry key handle.
+// buildState() reads the startup setting on every pushState(), many times a second: read it once, and again only
+// after we change it.
+let startupCache = null;
 function getStartup() {
-  return app.getLoginItemSettings(loginItem()).openAtLogin;
+  if (startupCache === null) startupCache = app.getLoginItemSettings(loginItem()).openAtLogin;
+  return startupCache;
 }
 function setStartup(on) {
   app.setLoginItemSettings({ openAtLogin: !!on, ...loginItem() });
+  startupCache = app.getLoginItemSettings(loginItem()).openAtLogin;
   pushState();
 }
 
